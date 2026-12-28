@@ -295,7 +295,7 @@ const SHEETS = {
       </div>
       <div class="pcol">
         <label class="lab" for="pf-name">Nom du perso</label>
-        <input class="field serif" id="pf-name" data-field="perso-f" data-k="name" value="${esc(p.name)}" placeholder="Ex. Dagger" autocomplete="off"${s.isNew ? ' data-autofocus' : ''}>
+        <input class="field serif" id="pf-name" data-field="perso-f" data-k="name" value="${esc(p.name)}" placeholder="Un nom court" autocomplete="off"${s.isNew ? ' data-autofocus' : ''}>
         <label class="lab" for="pf-title">Titre de l’œuvre</label>
         <input class="field" id="pf-title" data-field="perso-f" data-k="title" value="${esc(p.title)}" autocomplete="off">
         <label class="lab" for="pf-artist">Artiste</label>
