@@ -138,12 +138,19 @@ const Device = (() => {
   };
 })();
 
-/* ---------- Images du bestiaire ---------- */
+/* ---------- Images des œuvres ----------
+   On garde une copie légère (1400 px) et les dimensions de l'original. */
 const Pics = {
-  urls: new Map(), failed: new Set(), busy: new Set(),
+  urls: new Map(), size: new Map(), failed: new Set(), busy: new Set(),
   apply(key) {
     const u = this.urls.get(key); if (!u) return;
-    $$(`[data-pic="${key}"]`).forEach((el) => { el.style.setProperty('--img', `url("${u}")`); el.classList.add('has-img'); });
+    $$(`img[data-pic="${key}"]`).forEach((el) => { if (el.src !== u) el.src = u; el.classList.add('ready'); });
+  },
+  async keep(key, blob) {
+    const u = URL.createObjectURL(blob);
+    this.urls.set(key, u);
+    await new Promise((res) => { const i = new Image(); i.onload = () => { this.size.set(key, { w: i.naturalWidth, h: i.naturalHeight }); res(); }; i.onerror = res; i.src = u; });
+    this.apply(key);
   },
   async load(key) {
     if (!key || this.busy.has(key) || this.failed.has(key) || this.urls.has(key)) return;
@@ -151,38 +158,37 @@ const Pics = {
     try {
       let blob = await IDB.get('pic:' + key);
       if (!blob && Sync.enabled()) { blob = await Sync.getPic(key); if (blob) await IDB.set('pic:' + key, blob); }
-      if (blob) { this.urls.set(key, URL.createObjectURL(blob)); this.apply(key); } else this.failed.add(key);
+      if (blob) await this.keep(key, blob); else this.failed.add(key);
     } catch (e) { this.failed.add(key); } finally { this.busy.delete(key); }
   },
   async fromFile(file) {
-    const blob = await shrinkImage(file, 1400, 0.85);
+    const { blob, w, h } = await shrinkImage(file, 1400, 0.86);
     const key = uid() + uid();
     await IDB.set('pic:' + key, blob);
-    this.urls.set(key, URL.createObjectURL(blob));
+    await this.keep(key, blob);
     const q = (await IDB.get('picq')) || [];
     q.push(key);
     await IDB.set('picq', q);
-    return key;
+    return { key, w, h };
   },
 };
-function hydratePics(root = document) {
-  $$('[data-pic]', root).forEach((el) => {
-    const k = el.dataset.pic;
-    if (Pics.urls.has(k)) { el.style.setProperty('--img', `url("${Pics.urls.get(k)}")`); el.classList.add('has-img'); } else Pics.load(k);
-  });
-}
+function hydratePics(root = document) { $$('img[data-pic]', root).forEach((el) => { const k = el.dataset.pic; if (Pics.urls.has(k)) Pics.apply(k); else Pics.load(k); }); }
 async function shrinkImage(file, max, quality) {
   let src;
   try { src = await createImageBitmap(file); } catch (e) {
     src = await new Promise((res, rej) => { const img = new Image(); img.onload = () => res(img); img.onerror = rej; img.src = URL.createObjectURL(file); });
   }
-  const k = Math.min(1, max / Math.max(src.width, src.height));
+  const w = src.width; const h = src.height;
+  const k = Math.min(1, max / Math.max(w, h));
   const c = document.createElement('canvas');
-  c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
+  c.width = Math.round(w * k); c.height = Math.round(h * k);
   const g = c.getContext('2d');
+  g.imageSmoothingQuality = 'high';
   g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
   g.drawImage(src, 0, 0, c.width, c.height);
-  return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('image'))), 'image/jpeg', quality));
+  if (src.close) src.close();
+  const blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('image'))), 'image/jpeg', quality));
+  return { blob, w, h };
 }
 
 /* ---------- Synchro GitHub ---------- */
@@ -331,15 +337,20 @@ const Sync = {
     if (!this.enabled() || this.picBusy) return;
     this.picBusy = true;
     try {
-      let q = (await IDB.get('picq')) || [];
-      for (const key of [...q]) {
+      for (;;) {
+        const key = ((await IDB.get('picq')) || [])[0];
+        if (!key || !this.enabled()) break;
         const blob = await IDB.get('pic:' + key);
         if (blob) {
-          const res = await this.req('PUT', this.filePath(`persos/${key}.jpg`), { message: `Image · ${deviceName()}`, content: await blobToB64(blob), branch: this.branch() });
-          if (!res.ok && res.status !== 422) throw await httpError(res);
+          const body = { message: `Image · ${deviceName()}`, content: await blobToB64(blob), branch: this.branch() };
+          for (let n = 0; ; n++) {
+            const res = await this.req('PUT', this.filePath(`persos/${key}.jpg`), body);
+            if (res.ok || res.status === 422) break;
+            if (res.status !== 409 || n >= 5) throw await httpError(res);
+            await new Promise((r) => setTimeout(r, 500 * (n + 1)));
+          }
         }
-        q = q.filter((k) => k !== key);
-        await IDB.set('picq', q);
+        await IDB.set('picq', ((await IDB.get('picq')) || []).filter((k) => k !== key));
       }
     } catch (e) { console.warn('Images :', e); } finally { this.picBusy = false; }
   },

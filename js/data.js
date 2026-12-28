@@ -26,18 +26,16 @@ const num = (v) => (Number.isFinite(+v) ? +v : 0);
 
 /* ---------- Les rôles du jeu (cases du banc des noms) ---------- */
 const ROLE_DEFAULTS = [
-  ['f1', 'Famille 1', 'remplace le Roi'],
-  ['f2', 'Famille 2', 'remplace la Dame'],
-  ['f3', 'Famille 3', 'remplace l’As'],
-  ['jk', 'Joker', 'vaut pour toutes les familles'],
-  ['dv', 'Devil', 'la carte piège'],
-  ['ch', 'Chaos', 'la carte qui sème le désordre'],
-  ['rr', 'Roulette', 'ce qui remplace la roulette russe'],
-  ['mo', 'Mort', 'la carte qui élimine'],
-  ['bl', 'Blanc', 'la carte qui épargne'],
+  ['f1', 'Roi', ''], ['f2', 'Dame', ''], ['f3', 'As', ''],
+  ['jk', 'Joker', ''], ['dv', 'Devil', ''], ['ch', 'Chaos', ''],
+  ['rr', 'Roulette', ''], ['mo', 'Mort', ''], ['bl', 'Blanc', ''],
 ];
-const STATUSES = [['candidat', 'Candidat'], ['retenu', 'Retenu'], ['ecarte', 'Écarté']];
-const DP_CHOICES = [['oui', 'Oui'], ['non', 'Non'], ['?', 'Je ne sais pas']];
+const STATUSES = ['candidat', 'retenu', 'ecarte'];
+const DP_CHOICES = ['oui', 'non', '?'];
+/* Raccourcis qu'une tâche peut proposer (voir GO dans app.js) */
+const GO_IDS = ['add', 'sort', 'small', 'names', 'assign', 'rules'];
+/* Carte au format poker, 63 × 88 mm + 3 mm de coupe, à 300 dpi */
+const NEED = { w: 820, h: 1110 };
 const COLLS = ['steps', 'persos', 'names', 'journal', 'roles'];
 const TEXTS = ['title', 'next', 'notes'];
 
@@ -46,7 +44,7 @@ let state = null;
 function freshState() {
   return {
     v: 1, fresh: true,
-    title: { t: '', u: 0 }, next: { t: '', u: 0 }, notes: { t: '', u: 0 },
+    title: { t: '', u: 0 }, next: { t: '', u: 0, ref: '' }, notes: { t: '', u: 0 },
     steps: [], persos: [], names: [], journal: [],
     roles: ROLE_DEFAULTS.map(([id, label, hint], i) => ({ id, label, hint, o: i + 1, u: 0 })),
     deleted: {},
@@ -58,22 +56,21 @@ function normalize(s) {
   s = s && typeof s === 'object' ? s : {};
   const out = { v: 1, fresh: !!s.fresh, deleted: {} };
   for (const k of TEXTS) out[k] = { t: str(s[k] && s[k].t, 20000), u: num(s[k] && s[k].u) };
+  out.next.ref = str(s.next && s.next.ref, 90);
   if (s.deleted && typeof s.deleted === 'object') for (const [k, v] of Object.entries(s.deleted)) if (+v) out.deleted[k] = +v;
   const arr = (a) => (Array.isArray(a) ? a.filter((x) => x && typeof x === 'object' && x.id) : []);
   const base = (x) => ({ id: str(x.id, 40), o: num(x.o), u: num(x.u) });
   out.steps = arr(s.steps).map((x) => ({
     ...base(x), t: str(x.t, 300), done: !!x.done, doneAt: num(x.doneAt),
-    subs: (Array.isArray(x.subs) ? x.subs : []).filter((y) => y && y.id).map((y) => ({ id: str(y.id, 40), t: str(y.t, 300), done: !!y.done })),
+    subs: (Array.isArray(x.subs) ? x.subs : []).filter((y) => y && y.id).map((y) => ({ id: str(y.id, 40), t: str(y.t, 300), done: !!y.done, go: GO_IDS.includes(y.go) ? y.go : '' })),
   }));
-  const statusIds = STATUSES.map((x) => x[0]);
-  const dpIds = DP_CHOICES.map((x) => x[0]);
   out.persos = arr(s.persos).map((x) => ({
     ...base(x), name: str(x.name, 80), title: str(x.title, 300), artist: str(x.artist, 200), link: str(x.link, 800),
-    img: str(x.img, 60), role: str(x.role, 40), status: statusIds.includes(x.status) ? x.status : 'candidat',
-    hq: !!x.hq, dp: dpIds.includes(x.dp) ? x.dp : '?', note: str(x.note, 4000),
+    img: str(x.img, 60), w: num(x.w), h: num(x.h), role: str(x.role, 40), status: STATUSES.includes(x.status) ? x.status : 'candidat',
+    hq: !!x.hq, dp: DP_CHOICES.includes(x.dp) ? x.dp : '?', note: str(x.note, 4000),
   }));
   out.names = arr(s.names).map((x) => ({ ...base(x), t: str(x.t, 80), role: str(x.role, 40), kept: !!x.kept }));
-  out.journal = arr(s.journal).map((x) => ({ ...base(x), d: /^\d{4}-\d\d-\d\d$/.test(x.d) ? x.d : todayStr(), t: str(x.t, 2000) }));
+  out.journal = arr(s.journal).map((x) => ({ ...base(x), d: /^\d{4}-\d\d-\d\d$/.test(x.d) ? x.d : todayStr(), t: str(x.t, 2000), ref: str(x.ref, 90) }));
   out.roles = Array.isArray(s.roles)
     ? arr(s.roles).map((x) => ({ ...base(x), label: str(x.label, 60), hint: str(x.hint, 200) }))
     : freshState().roles;
@@ -107,8 +104,7 @@ const find = (c, id) => state[c].find((x) => x.id === id);
 const sortO = (list) => [...list].sort((a, b) => a.o - b.o || a.u - b.u);
 const roleById = (id) => state.roles.find((r) => r.id === id);
 const keptName = (rid) => state.names.find((n) => n.role === rid && n.kept);
-const roleName = (rid) => { const r = roleById(rid); if (!r) return ''; const k = keptName(rid); return k && k.t ? k.t : r.label; };
-const localIsEmpty = () => !state.steps.length && !state.persos.length && !state.names.length && !state.journal.length && !state.next.t && !state.notes.t;
+const localIsEmpty = () => !state.steps.length && !state.persos.length && !state.names.length && !state.journal.length && !state.notes.t;
 
 /* ---------- Écriture ---------- */
 const nextO = (c) => state[c].reduce((m, x) => Math.max(m, x.o), 0) + 1;
@@ -119,6 +115,9 @@ function removeItem(c, id) {
   state.deleted[id] = Math.max(now(), it ? it.u + 1 : 0);
   state[c] = state[c].filter((x) => x.id !== id);
 }
+/* Remet un élément supprimé (bouton Annuler) */
+function restoreItem(c, it) { delete state.deleted[it.id]; state[c] = state[c].filter((x) => x.id !== it.id); state[c].push({ ...clone(it), u: now() + 1 }); }
+function setNext(ref) { state.next = { t: '', ref: ref || '', u: Math.max(now(), state.next.u + 1) }; }
 function setText(k, t) { state[k] = { t: str(t, 20000), u: Math.max(now(), state[k].u + 1) }; }
 
 function saveLocal() {
